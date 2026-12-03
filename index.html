@@ -1,0 +1,378 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport"
+        content="width=device-width, initial-scale=1">
+  <title>Industrial Vision Counter</title>
+
+  <style>
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      background: #101827;
+      color: white;
+      font-family: system-ui, sans-serif;
+    }
+
+    main {
+      max-width: 720px;
+      margin: auto;
+      padding: 18px;
+    }
+
+    h1 { font-size: 23px; margin-bottom: 5px; }
+
+    p { color: #aebbd0; font-size: 14px; }
+
+    .panel {
+      background: #1c293b;
+      border-radius: 12px;
+      padding: 16px;
+      margin: 15px 0;
+    }
+
+    canvas {
+      width: 100%;
+      height: auto;
+      background: #000;
+      border-radius: 10px;
+      display: block;
+    }
+
+    .count {
+      font-size: 54px;
+      font-weight: 750;
+      color: #45e59c;
+      text-align: center;
+    }
+
+    .label { text-align: center; color: #aebbd0; }
+
+    .controls {
+      display: flex;
+      gap: 10px;
+      margin-top: 15px;
+    }
+
+    button {
+      flex: 1;
+      padding: 13px;
+      font-size: 16px;
+      font-weight: 650;
+      border: 0;
+      border-radius: 9px;
+      cursor: pointer;
+    }
+
+    #start { background: #45e59c; color: #101827; }
+    #stop { background: #354358; color: white; }
+    button:disabled { opacity: 0.4; cursor: default; }
+
+    input { width: 100%; }
+
+    .setting { margin: 16px 0; }
+
+    .setting label {
+      display: flex;
+      justify-content: space-between;
+      font-size: 14px;
+      margin-bottom: 8px;
+    }
+
+    #status { font-size: 13px; color: #aebbd0; }
+  </style>
+</head>
+
+<body>
+<main>
+  <h1>Industrial Vision Counter</h1>
+  <p>V1.0 | Live mobile camera component counting</p>
+
+  <div class="panel">
+    <div class="label">COMPONENTS DETECTED</div>
+    <div id="count" class="count">0</div>
+
+    <video id="video" autoplay muted playsinline hidden>
+    </video>
+
+    <canvas id="output" width="360" height="240">
+    </canvas>
+
+    <div class="controls">
+      <button id="start">Start Camera</button>
+      <button id="stop" disabled>Stop</button>
+    </div>
+
+    <p id="status">Camera not started</p>
+  </div>
+
+  <div class="panel">
+    <h3>Detection Settings</h3>
+
+    <div class="setting">
+      <label>
+        Darkness threshold
+        <span id="thresholdValue">150</span>
+      </label>
+      <input id="threshold" type="range"
+             min="40" max="240" value="150">
+    </div>
+
+    <div class="setting">
+      <label>
+        Minimum component area
+        <span id="areaValue">150</span>
+      </label>
+      <input id="minArea" type="range"
+             min="50" max="3000"
+             step="25" value="150">
+    </div>
+
+    <p>
+      Use separated dark components on a plain light
+      background. Adjust the settings if objects are
+      missed or shadows are detected.
+    </p>
+  </div>
+</main>
+
+<script>
+const video = document.getElementById("video");
+const canvas = document.getElementById("output");
+const ctx = canvas.getContext("2d");
+
+const countEl = document.getElementById("count");
+const statusEl = document.getElementById("status");
+const startBtn = document.getElementById("start");
+const stopBtn = document.getElementById("stop");
+
+const thresholdInput = document.getElementById("threshold");
+const areaInput = document.getElementById("minArea");
+
+const workCanvas = document.createElement("canvas");
+const workCtx = workCanvas.getContext("2d", {
+  willReadFrequently: true
+});
+
+let stream = null;
+let running = false;
+let animationId = null;
+let lastFrame = 0;
+
+// Update settings
+thresholdInput.oninput = () => {
+  document.getElementById("thresholdValue").textContent =
+    thresholdInput.value;
+};
+
+areaInput.oninput = () => {
+  document.getElementById("areaValue").textContent =
+    areaInput.value;
+};
+
+// Start phone camera
+startBtn.onclick = async () => {
+  startBtn.disabled = true;
+  statusEl.textContent = "Requesting camera access...";
+
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { ideal: 1280 },
+        height: { ideal: 720 }
+      }
+    });
+
+    video.srcObject = stream;
+    await video.play();
+
+    running = true;
+    stopBtn.disabled = false;
+    lastFrame = 0;
+
+    statusEl.textContent = "Live counting active";
+    animationId = requestAnimationFrame(loop);
+
+  } catch (error) {
+    statusEl.textContent =
+      "Camera error: " + error.message;
+    stopCamera();
+  }
+};
+
+// Stop camera and release it
+function stopCamera() {
+  running = false;
+
+  if (animationId !== null) {
+    cancelAnimationFrame(animationId);
+    animationId = null;
+  }
+
+  if (stream) {
+    stream.getTracks().forEach(track => track.stop());
+    stream = null;
+  }
+
+  video.srcObject = null;
+
+  startBtn.disabled = false;
+  stopBtn.disabled = true;
+}
+
+stopBtn.onclick = () => {
+  stopCamera();
+  countEl.textContent = "0";
+  statusEl.textContent = "Camera stopped";
+};
+
+// Process about 5 frames per second
+function loop(timestamp) {
+  if (!running) return;
+
+  if (timestamp - lastFrame >= 200) {
+    processFrame();
+    lastFrame = timestamp;
+  }
+
+  animationId = requestAnimationFrame(loop);
+}
+
+function processFrame() {
+  if (video.readyState < 2) return;
+
+  // Smaller resolution keeps processing fast on phones
+  const w = 360;
+  const h = Math.round(
+    video.videoHeight * w / video.videoWidth
+  );
+
+  if (h <= 0) return;
+
+  workCanvas.width = w;
+  workCanvas.height = h;
+
+  canvas.width = w;
+  canvas.height = h;
+
+  workCtx.drawImage(video, 0, 0, w, h);
+
+  const frame = workCtx.getImageData(0, 0, w, h);
+  const pixels = frame.data;
+
+  const threshold = Number(thresholdInput.value);
+  const minArea = Number(areaInput.value);
+
+  const size = w * h;
+  const mask = new Uint8Array(size);
+  const visited = new Uint8Array(size);
+
+  // Convert image into a binary foreground mask
+  for (let i = 0; i < size; i++) {
+    const p = i * 4;
+
+    const gray =
+      0.299 * pixels[p] +
+      0.587 * pixels[p + 1] +
+      0.114 * pixels[p + 2];
+
+    mask[i] = gray < threshold ? 1 : 0;
+  }
+
+  const stack = new Int32Array(size);
+  const boxes = [];
+
+  // Connected-component detection
+  for (let i = 0; i < size; i++) {
+    if (!mask[i] || visited[i]) continue;
+
+    let head = 0;
+    let tail = 1;
+
+    stack[0] = i;
+    visited[i] = 1;
+
+    let area = 0;
+    let minX = w, minY = h;
+    let maxX = 0, maxY = 0;
+
+    while (head < tail) {
+      const current = stack[head++];
+
+      const x = current % w;
+      const y = Math.floor(current / w);
+
+      area++;
+
+      minX = Math.min(minX, x);
+      maxX = Math.max(maxX, x);
+      minY = Math.min(minY, y);
+      maxY = Math.max(maxY, y);
+
+      // Four connected neighbours
+      const neighbours = [];
+
+      if (x > 0) neighbours.push(current - 1);
+      if (x < w - 1) neighbours.push(current + 1);
+      if (y > 0) neighbours.push(current - w);
+      if (y < h - 1) neighbours.push(current + w);
+
+      for (const next of neighbours) {
+        if (mask[next] && !visited[next]) {
+          visited[next] = 1;
+          stack[tail++] = next;
+        }
+      }
+    }
+
+    // Reject tiny noise and huge background regions
+    if (area < minArea || area > size * 0.25) continue;
+
+    // Reject objects cut off by the image border
+    if (minX === 0 || minY === 0 ||
+        maxX === w - 1 || maxY === h - 1) {
+      continue;
+    }
+
+    boxes.push({
+      x: minX,
+      y: minY,
+      width: maxX - minX + 1,
+      height: maxY - minY + 1
+    });
+  }
+
+  // Draw camera image with detection boxes
+  ctx.drawImage(workCanvas, 0, 0);
+
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = "#00ff88";
+  ctx.fillStyle = "#00ff88";
+  ctx.font = "bold 15px Arial";
+
+  boxes.forEach((box, index) => {
+    ctx.strokeRect(
+      box.x, box.y, box.width, box.height
+    );
+
+    ctx.fillText(
+      String(index + 1),
+      box.x,
+      Math.max(15, box.y - 5)
+    );
+  });
+
+  // Update live component count
+  countEl.textContent = boxes.length;
+}
+
+// Release camera when leaving the page
+window.addEventListener("pagehide", stopCamera);
+</script>
+</body>
+</html>
