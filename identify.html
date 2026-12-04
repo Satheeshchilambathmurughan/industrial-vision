@@ -1,0 +1,320 @@
+
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport"
+      content="width=device-width, initial-scale=1">
+
+<title>Industrial AI Part Identification</title>
+
+<script src="https://cdn.jsdelivr.net/npm/@tensorflow/tfjs@latest/dist/tf.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/@teachablemachine/image@latest/dist/teachablemachine-image.min.js"></script>
+
+<style>
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  background: #101827;
+  color: #fff;
+  font-family: system-ui, sans-serif;
+}
+
+main {
+  max-width: 700px;
+  margin: auto;
+  padding: 18px;
+}
+
+h1 { font-size: 24px; }
+
+p { color: #b1bfd0; font-size: 14px; }
+
+.panel {
+  background: #1d2b3d;
+  border-radius: 12px;
+  padding: 16px;
+  margin: 15px 0;
+}
+
+video {
+  display: block;
+  width: 100%;
+  border-radius: 10px;
+  background: #000;
+  margin-top: 15px;
+}
+
+input[type="text"] {
+  width: 100%;
+  padding: 12px;
+  border: 1px solid #536176;
+  border-radius: 8px;
+  background: #0e1725;
+  color: #fff;
+  font-size: 14px;
+}
+
+button {
+  border: 0;
+  padding: 12px;
+  border-radius: 9px;
+  font-size: 15px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+button:disabled { opacity: 0.45; }
+
+.primary { background: #45e59c; color: #101827; }
+.secondary { background: #394b62; color: white; }
+
+.buttons {
+  display: flex;
+  gap: 10px;
+  margin-top: 12px;
+}
+
+.buttons button { flex: 1; }
+
+.result {
+  font-size: 32px;
+  font-weight: 750;
+  color: #45e59c;
+  text-align: center;
+}
+
+.confidence {
+  font-size: 18px;
+  text-align: center;
+  margin-top: 7px;
+}
+
+#predictions div {
+  padding: 8px 0;
+  border-bottom: 1px solid #334155;
+}
+
+#status {
+  color: #b1bfd0;
+  font-size: 13px;
+}
+</style>
+</head>
+
+<body>
+<main>
+
+<h1>Industrial AI Vision</h1>
+<p>V2.0 | Live Part Identification</p>
+
+<div class="panel">
+  <h3>Load Trained AI Model</h3>
+
+  <input id="modelURL" type="text"
+         placeholder="Paste Teachable Machine model URL">
+
+  <div class="buttons">
+    <button id="load" class="primary">
+      Load Model
+    </button>
+  </div>
+
+  <p id="status">No model loaded</p>
+</div>
+
+<div class="panel">
+  <h3>Live Camera</h3>
+
+  <video id="video" autoplay muted playsinline></video>
+
+  <div class="buttons">
+    <button id="start" class="primary" disabled>
+      Start Camera
+    </button>
+
+    <button id="stop" class="secondary" disabled>
+      Stop
+    </button>
+  </div>
+</div>
+
+<div class="panel">
+  <p style="text-align:center">IDENTIFIED COMPONENT</p>
+
+  <div id="result" class="result">Waiting</div>
+  <div id="confidence" class="confidence">--</div>
+
+  <h3>Class Predictions</h3>
+  <div id="predictions"></div>
+</div>
+
+</main>
+
+<script>
+const video = document.getElementById("video");
+const statusEl = document.getElementById("status");
+const resultEl = document.getElementById("result");
+const confidenceEl = document.getElementById("confidence");
+const predictionEl = document.getElementById("predictions");
+
+const loadBtn = document.getElementById("load");
+const startBtn = document.getElementById("start");
+const stopBtn = document.getElementById("stop");
+
+let model = null;
+let stream = null;
+let running = false;
+
+// Experimental confidence threshold
+const MIN_CONFIDENCE = 0.85;
+
+// Load exported Teachable Machine model
+loadBtn.onclick = async () => {
+  const rawURL = document
+    .getElementById("modelURL").value.trim();
+
+  if (!rawURL) {
+    statusEl.textContent = "Enter your model URL.";
+    return;
+  }
+
+  loadBtn.disabled = true;
+  statusEl.textContent = "Loading AI model...";
+
+  try {
+    const baseURL = rawURL.endsWith("/")
+      ? rawURL
+      : rawURL + "/";
+
+    model = await tmImage.load(
+      baseURL + "model.json",
+      baseURL + "metadata.json"
+    );
+
+    statusEl.textContent = "AI model loaded.";
+    startBtn.disabled = running;
+
+  } catch (error) {
+    model = null;
+    startBtn.disabled = true;
+    statusEl.textContent =
+      "Model loading failed: " + error.message;
+  } finally {
+    loadBtn.disabled = false;
+  }
+};
+
+// Start rear camera
+startBtn.onclick = async () => {
+  if (!model || running) return;
+
+  startBtn.disabled = true;
+
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: { ideal: "environment" },
+        width: { ideal: 640 },
+        height: { ideal: 480 }
+      }
+    });
+
+    video.srcObject = stream;
+    await video.play();
+
+    running = true;
+    stopBtn.disabled = false;
+    statusEl.textContent = "Live identification running";
+
+    predictLoop();
+
+  } catch (error) {
+    stopCamera();
+    statusEl.textContent =
+      "Camera error: " + error.message;
+  }
+};
+
+// Continuous live prediction
+async function predictLoop() {
+  while (running) {
+    try {
+      if (video.readyState >= 2) {
+        const predictions = await model.predict(
+          video, false
+        );
+
+        if (!running) break;
+
+        const sorted = predictions
+          .slice()
+          .sort((a, b) => b.probability - a.probability);
+
+        const best = sorted[0];
+
+        if (best.probability >= MIN_CONFIDENCE) {
+          if (best.className.toLowerCase() === "empty") {
+            resultEl.textContent = "No Part";
+          } else {
+            resultEl.textContent = best.className;
+          }
+        } else {
+          resultEl.textContent = "Uncertain";
+        }
+
+        confidenceEl.textContent =
+          (best.probability * 100).toFixed(1) +
+          "% model confidence";
+
+        predictionEl.replaceChildren();
+
+        for (const item of sorted) {
+          const row = document.createElement("div");
+
+          row.textContent =
+            item.className + ": " +
+            (item.probability * 100).toFixed(1) + "%";
+
+          predictionEl.appendChild(row);
+        }
+      }
+
+      // Brief pause reduces processing load
+      await new Promise(resolve => setTimeout(resolve, 150));
+
+    } catch (error) {
+      statusEl.textContent =
+        "Prediction error: " + error.message;
+      stopCamera();
+      break;
+    }
+  }
+}
+
+function stopCamera() {
+  running = false;
+
+  if (stream) {
+    stream.getTracks().forEach(track => track.stop());
+    stream = null;
+  }
+
+  video.pause();
+  video.srcObject = null;
+
+  startBtn.disabled = !model;
+  stopBtn.disabled = true;
+}
+
+stopBtn.onclick = () => {
+  stopCamera();
+  statusEl.textContent = "Camera stopped";
+};
+
+window.addEventListener("pagehide", stopCamera);
+</script>
+</body>
+</html>
